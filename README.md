@@ -24,6 +24,27 @@ Monitora continuamente a conexão de internet e a qualidade do Wi-Fi, no Windows
 - **Notificações** de queda, de retorno e (opcional) de sinal de Wi-Fi fraco.
 - Fica na **bandeja do sistema** e pode **iniciar junto com o sistema**.
 
+## Capturas de tela
+
+Imagens geradas com dados de demonstração.
+
+![Janela principal, tema claro](docs/img/principal-claro.png)
+
+![Janela principal, modo noturno](docs/img/principal-escuro.png)
+
+| Opções do relatório em PDF | Relatório em PDF |
+|---|---|
+| ![Opções do relatório em PDF](docs/img/exportar-pdf.png) | ![Primeira página do relatório](docs/img/relatorio-pdf.png) |
+
+Log técnico no relatório, com os testes que deram errado em vermelho:
+
+![Log técnico do relatório](docs/img/relatorio-log.png)
+
+## Licença
+
+Distribuído sob a [GNU GPL v3](LICENSE): você pode usar, estudar, modificar e redistribuir, e as
+versões modificadas que forem distribuídas devem continuar sob a mesma licença.
+
 ## Usar no Windows
 
 Execute `dist\MonitorInternet\MonitorInternet.exe`. A pasta `dist\MonitorInternet` inteira é o

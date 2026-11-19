@@ -44,6 +44,27 @@ for i in range(12):
 app = QApplication(sys.argv[:1])
 app.setQuitOnLastWindowClosed(False)
 apply_theme(app, theme)
+
+# Dados de Wi-Fi e roteador fictícios: as capturas não mostram a rede de quem as gera.
+import netmonitor.app as appmod  # noqa: E402
+from netmonitor.monitor import ConnectionMonitor  # noqa: E402
+from netmonitor.wifi import WifiInfo  # noqa: E402
+from netmonitor.wifi_monitor import WifiMonitor  # noqa: E402
+
+
+class DemoReader:
+    def read(self):
+        return WifiInfo(connected=True, iface="wlan0", ssid="MinhaRede", bssid="aa:bb:cc:dd:ee:01",
+                        rssi_dbm=-52 + random.uniform(-2, 2), signal_pct=86, rx_mbps=866.0,
+                        tx_mbps=866.0, channel=149, freq_mhz=5745, band="5 GHz", phy="Wi-Fi 5 (802.11ac)")
+
+    def close(self):
+        pass
+
+
+appmod.WifiMonitor = lambda d, s, **kw: WifiMonitor(d, s, reader=DemoReader(), **kw)
+appmod.ConnectionMonitor = lambda d, s, **kw: ConnectionMonitor(
+    d, s, gateway_fn=lambda: "192.168.0.1", **kw)
 ctl = AppController(app, Settings(), db)
 ctl.start()
 ctl.window.period.setCurrentIndex(2)  # última hora
