@@ -5,12 +5,17 @@ Monitora continuamente a conexão de internet e a qualidade do Wi-Fi, no Windows
 - Testa a conexão em intervalos de **0,1 s a 1 hora** (configurável).
 - Registra **online/offline, latência, jitter e perda de pacotes**, e há quanto tempo está online.
 - Mede também o **roteador**, para indicar a causa provável de cada queda
-  (Wi-Fi, rede local/roteador ou operadora).
+  (Wi-Fi, rede local/roteador ou operadora), e dispara sonda de saltos (**TTL=2 e TTL=3**)
+  em quedas da operadora.
+- Monitora **DNS, portal cativo e IPv6** (cartão **DNS e Rede**), detectando quando a internet
+  parece conectada mas sites não abrem ou há tela de login (hotel/aeroporto).
 - Registra o **Wi-Fi**: rede, ponto de acesso, sinal, velocidade do link, canal, banda e padrão,
   além de desconexões e trocas de ponto de acesso.
-- **Teste de velocidade** (download, upload e latência), automático em intervalos de 1 minuto a
-  24 horas ou sob demanda pelo botão "Medir agora"; usa os servidores da Cloudflare.
-- **Gráficos ao vivo** com período selecionável.
+- **Teste de velocidade** (download, upload, latência ociosa e **latência sob carga / Bufferbloat**),
+  automático em intervalos de 1 minuto a 24 horas ou sob demanda pelo botão "Medir agora"; usa
+  os servidores da Cloudflare.
+- **Gráficos ao vivo** com período selecionável e **explicações ao passar o mouse (*tooltips*)**
+  em todos os medidores, gráficos e configurações.
 - **Modo noturno**: tema claro, escuro ou seguindo o sistema (troca na hora).
 - **Exporta para Excel** (.xlsx), com colunas de conexão e de Wi-Fi lado a lado.
 - **Relatório em PDF** único, com seções de Internet e Wi-Fi; você escolhe o que entra
@@ -100,14 +105,21 @@ uv run python tests/make_demo.py <pasta>   # gera um Excel e um PDF de exemplo
   uma conexão TCP de confirmação também falha. Assim, redes que bloqueiam ou limitam pings não
   geram quedas falsas: nesse caso o estado fica "Instável", com perda de pacotes.
 - **Perda de pacotes**: pings sem resposta dividido por pings enviados.
-- **Jitter**: média da diferença de latência entre ciclos consecutivos.
-- **Causa provável**: Wi-Fi desconectado; roteador sem resposta (rede local); roteador
-  responde mas a internet não (operadora); ou indeterminada, quando o roteador não responde a ping.
-- **Velocidade da internet**: mede latência, download e upload com 4 conexões paralelas por 6 s em
-  cada sentido, usando no máximo cerca de 100 MB por sentido. É diferente da *velocidade do link*
-  do Wi-Fi (Recepção/Transmissão), que é a taxa entre o computador e o roteador. O teste automático
-  vem desligado (Configurações > Velocidade), porque gasta dados; é adiado enquanto a internet
-  estiver fora do ar. Pings sobem por alguns segundos durante o teste.
+- **Jitter**: calculado individualmente por alvo (diferença entre respostas consecutivas do mesmo
+  IP) e depois tirada a média, evitando oscilações artificiais quando um dos alvos perde pacotes.
+- **Causa provável e sonda de saltos (TTL)**: Wi-Fi desconectado; roteador sem resposta (rede
+  local); roteador responde mas a internet não (operadora); ou indeterminada, quando o roteador
+  não responde a ping. Em quedas da operadora, o app dispara sondas com `TTL=2` e `TTL=3` e
+  registra no log técnico qual salto respondeu após o roteador.
+- **DNS, portal cativo e IPv6**: testa periodicamente a resolução de nomes (DNS), verifica portal
+  cativo (`HTTP 204`) ao trocar de Wi-Fi ou em suspeita de bloqueio, e testa a conectividade IPv6
+  em paralelo (ICMPv6 nativo com TCP como alternativa). Falha de DNS ou portal cativo marca o
+  estado como "Instável".
+- **Velocidade da internet**: mede latência ociosa, download, upload e **latência sob carga
+  (Bufferbloat)** com 4 conexões paralelas por 6 s em cada sentido, usando no máximo cerca de
+  100 MB por sentido. É diferente da *velocidade do link* do Wi-Fi (Recepção/Transmissão), que é
+  a taxa entre o computador e o roteador. O teste automático vem desligado (Configurações >
+  Velocidade), porque gasta dados; é adiado enquanto a internet estiver fora do ar.
 - **Wi-Fi**: lido uma vez por segundo (configurável). No Windows 11 recente a leitura do Wi-Fi
   depende dos Serviços de localização; se estiverem desligados, o app mostra como ativar.
 
@@ -123,7 +135,8 @@ para sempre e bastam para gráficos e relatórios de períodos antigos. A 0,1 s 
 
 ## Limitações conhecidas
 
-- Somente IPv4.
+- Os alvos principais da conexão usam IPv4; a conectividade IPv6 é testada em paralelo como
+  indicador de saúde (ICMPv6 nativo ou TCP).
 - Com intervalos abaixo de 1 s, servidores públicos (como 1.1.1.1 e 8.8.8.8) podem limitar as
   respostas, o que aparece como perda de pacotes. Para medições muito frequentes, prefira o
   roteador ou um servidor próprio como alvo.
