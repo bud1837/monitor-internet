@@ -40,12 +40,14 @@ class TcpPinger(Pinger):
 
     @staticmethod
     def _connect(ip: str, port: int, timeout: float) -> float | None:
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        family = socket.AF_INET6 if ":" in ip else socket.AF_INET
+        s = socket.socket(family, socket.SOCK_STREAM)
         try:
             s.settimeout(timeout)
             t0 = time.perf_counter()
             try:
-                s.connect((ip, port))
+                addr = (ip, port, 0, 0) if family == socket.AF_INET6 else (ip, port)
+                s.connect(addr)
             except ConnectionRefusedError:
                 # Recusa ativa também prova que o host está alcançável.
                 return (time.perf_counter() - t0) * 1000.0

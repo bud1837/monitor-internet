@@ -288,3 +288,72 @@ def test_outage_waits_for_tcp_confirmation(db, settings, fake_pinger):
     m.stop()
     first_fail = next(r[0] for r in rows(db) if r[1] == 0)
     assert events[0].ts == pytest.approx(first_fail)  # a queda conta desde a primeira falha
+
+
+def test_diagnostics_dns_captive_ipv6_and_ttl(db, settings, fake_pinger):
+    settings.dns_check_enabled = True
+    settings.dns_interval_s = 5.0
+    settings.ipv6_enabled = True
+    settings.captive_check_enabled = True
+    fake_pinger.ping_ttl = lambda ip, timeout, ttl: (f"100.64.0.{ttl}", "11013")
+
+    dns_state = {"ok": False, "rtt": None}
+    captive_state = {"val": True}
+
+    class FakePinger6:
+        name = "icmp6"
+
+        def ping_ex(self, ip, timeout):
+            from netmonitor.ping.base import PingReply
+
+            return PingReply(14.5, "OK")
+
+        def close(self):
+            pass
+
+    m = ConnectionMonitor(
+        db, settings, pinger=fake_pinger, gateway_fn=lambda: GW,
+        wifi_connected_fn=lambda: True, resolver=lambda h: h, confirm_fn=None,
+        dns_fn=lambda d: (dns_state["ok"], dns_state["rtt"]),
+        captive_fn=lambda: captive_state["val"],
+        pinger6=FakePinger6(),
+    )
+    m.start()
+    assert wait_for(lambda: m.snapshot().ticks >= 3)
+    assert wait_for(lambda: m.snapshot().dns_ok is False and m.snapshot().ipv6_ok is True)
+    snap = m.snapshot()
+    assert snap.state == "unstable"  # DNS falhando deixa instável mesmo com ping ok
+    assert snap.ipv6_latency == pytest.approx(14.5)
+
+    # Dispara verificação de portal cativo
+    m.trigger_captive_check()
+    assert wait_for(lambda: m.snapshot().captive_portal is True)
+    assert m.snapshot().state == "unstable"
+
+    # Recupera DNS e portal cativo
+    dns_state.update({"ok": True, "rtt": 9.2})
+    captive_state["val"] = False
+    m._dns_asked = -1e18
+    m.trigger_captive_check()
+    assert wait_for(lambda: m.snapshot().dns_ok is True and m.snapshot().captive_portal is False)
+    assert m.snapshot().state == "online"
+
+    # Queda ISP dispara sonda TTL=2/3 no log técnico
+    fake_pinger.down.update({"10.0.0.1", "10.0.0.2"})
+    assert wait_for(lambda: m.snapshot().state == "offline")
+    assert wait_for(lambda: any(r[1] == "ttl_probe" for r in db.iter_logs(0, 2e10)))
+    m.stop()
+
+
+def test_per_target_jitter_ignores_missing_target(db, settings, fake_pinger):
+    fake_pinger.latencies["10.0.0.1"] = 10.0
+    fake_pinger.latencies["10.0.0.2"] = 50.0
+    m, _ = make(db, settings, fake_pinger)
+    m.start()
+    assert wait_for(lambda: m.snapshot().ticks >= 5)
+    assert m.snapshot().jitter == pytest.approx(0.0)
+    # 10.0.0.2 cai: com jitter por alvo, 10.0.0.1 continua em 10ms -> jitter permanece 0!
+    fake_pinger.down.add("10.0.0.2")
+    time.sleep(0.25)
+    assert m.snapshot().jitter == pytest.approx(0.0)
+    m.stop()

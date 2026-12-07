@@ -73,6 +73,8 @@ def speed_summary_rows(st: SpeedStats) -> list[tuple[str, str]]:
         ("Upload médio", span(st.up_avg, st.up_min, st.up_max)),
         ("Latência média no teste", fmt_ms(st.ping_avg)),
     ]
+    if st.loaded_ping_avg is not None:
+        rows.append(("Latência média sob carga (Bufferbloat)", fmt_ms(st.loaded_ping_avg)))
     if st.failed:
         rows.append(("Testes com falha", str(st.failed)))
     return rows

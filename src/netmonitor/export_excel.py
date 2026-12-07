@@ -293,10 +293,11 @@ def export_excel(
         if speed_rows:
             ws = _simple_sheet(
                 wb, "Velocidade",
-                ["Data/Hora", "Download (Mbps)", "Upload (Mbps)", "Latência (ms)", "Observação"],
+                ["Data/Hora", "Download (Mbps)", "Upload (Mbps)", "Latência (ms)",
+                 "Sob carga (ms)", "Observação"],
                 [[datetime.fromtimestamp(r.ts), _r(r.down_mbps), _r(r.up_mbps), _r(r.ping_ms),
-                  r.error or ""] for r in speed_rows],
-                [22, 18, 16, 16, 60],
+                  _r(r.loaded_ping_ms), r.error or ""] for r in speed_rows],
+                [22, 18, 16, 16, 16, 60],
             )
         if include_wifi:
             evs = sorted(db.wifi_events(start, end), key=lambda e: e.ts)

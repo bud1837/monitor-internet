@@ -24,6 +24,10 @@ SYSTEM_KINDS = {
     "monitor_stop": "Monitoramento parado",
     "gateway": "Roteador",
     "dns": "Resolução de nome (DNS)",
+    "dns_health": "Saúde do DNS",
+    "captive_portal": "Portal cativo",
+    "ipv6": "Conectividade IPv6",
+    "ttl_probe": "Diagnóstico de saltos (TTL)",
     "tcp_confirm": "Confirmação por TCP",
 }
 
@@ -89,9 +93,12 @@ def _wifi_line(row, include_ok: bool) -> str | None:
 
 
 def _speed_lines(row) -> str:
-    ts, down, up, ping, error, detail = row
+    ts, down, up, ping, error, detail = row[:6]
+    loaded = row[6] if len(row) > 6 else None
     head = (f"VELOC teste de velocidade: download={_n(down)} Mbps upload={_n(up)} Mbps "
             f"latência={_n(ping)} ms")
+    if loaded is not None:
+        head += f" sob_carga={_n(loaded)} ms"
     if error:
         head += f"  ERRO: {error}"
     if detail:

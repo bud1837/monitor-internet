@@ -62,9 +62,12 @@ def ctl(qapp, tmp_path, monkeypatch):
 
     def make_monitor(db, settings, **kw):
         m = ConnectionMonitor(db, settings, pinger=pinger, gateway_fn=lambda: GW,
-                              confirm_fn=lambda ips: tcp["ok"], **kw)
+                              confirm_fn=lambda ips: tcp["ok"],
+                              dns_fn=lambda d: (True, 8.0),
+                              captive_fn=lambda: False, **kw)
         m.settings.interval_s = 0.03
         m.settings.outage_threshold_s = 0.1
+        m.settings.ipv6_enabled = False
         return m
 
     def make_wifi(db, settings, **kw):
@@ -331,26 +334,61 @@ def test_autostart_entry():
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="registro do Windows")
-def test_autostart_registry_roundtrip():
-    import winreg
+def test_autostart_registry_roundtrip(monkeypatch):
+    import types
 
-    key = r"Software\MonitorInternetTeste\Run"  # chave de teste: não afeta a inicialização real
-    try:
-        assert autostart.is_enabled(key, "Teste") is False
-        autostart.set_enabled(True, key, "Teste", [r"C:\Pasta com espaço\app.exe", "--minimized"])
-        assert autostart.is_enabled(key, "Teste") is True
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as k:
-            assert winreg.QueryValueEx(k, "Teste")[0] == (
-                r'"C:\Pasta com espaço\app.exe" --minimized')
-        autostart.set_enabled(False, key, "Teste")
-        assert autostart.is_enabled(key, "Teste") is False
-        autostart.set_enabled(False, key, "Teste")  # desligar duas vezes não dá erro
-    finally:
-        for sub in (key, r"Software\MonitorInternetTeste"):
-            try:
-                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, sub)
-            except OSError:
-                pass
+    store: dict[tuple[str, str], str] = {}
+
+    class FakeKey:
+        def __init__(self, path: str):
+            self.path = path
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def open_key(root, subkey, reserved=0, access=0):
+        return FakeKey(subkey)
+
+    def create_key_ex(root, subkey, reserved=0, access=0):
+        return FakeKey(subkey)
+
+    def query_value_ex(key: FakeKey, name: str):
+        val = store.get((key.path, name))
+        if val is None:
+            raise FileNotFoundError(name)
+        return (val, 1)
+
+    def set_value_ex(key: FakeKey, name: str, reserved: int, typ: int, val: str):
+        store[(key.path, name)] = val
+
+    def delete_value(key: FakeKey, name: str):
+        if (key.path, name) not in store:
+            raise FileNotFoundError(name)
+        del store[(key.path, name)]
+
+    fake_winreg = types.SimpleNamespace(
+        HKEY_CURRENT_USER=object(),
+        KEY_SET_VALUE=2,
+        REG_SZ=1,
+        OpenKey=open_key,
+        CreateKeyEx=create_key_ex,
+        QueryValueEx=query_value_ex,
+        SetValueEx=set_value_ex,
+        DeleteValue=delete_value,
+    )
+    monkeypatch.setitem(sys.modules, "winreg", fake_winreg)
+
+    key = r"Software\MonitorInternetTeste\Run"
+    assert autostart.is_enabled(key, "Teste") is False
+    autostart.set_enabled(True, key, "Teste", [r"C:\Pasta com espaço\app.exe", "--minimized"])
+    assert autostart.is_enabled(key, "Teste") is True
+    assert store[(key, "Teste")] == r'"C:\Pasta com espaço\app.exe" --minimized'
+    autostart.set_enabled(False, key, "Teste")
+    assert autostart.is_enabled(key, "Teste") is False
+    autostart.set_enabled(False, key, "Teste")  # desligar duas vezes não dá erro
 
 
 def test_speed_card_and_manual_test(qapp, ctl):
@@ -419,3 +457,28 @@ def test_theme_switching(qapp, ctl):
     ctl._system_scheme_changed()
     assert seen == ([] if sys_dark else [1])  # só reaplica se o sistema difere do tema atual
     theme.apply_theme(qapp, "light")
+
+
+def test_ui_educational_tooltips_and_diag_card(qapp, ctl):
+    from netmonitor.monitor import Snapshot
+
+    w = ctl.window
+    for card in (w.c_state, w.c_lat, w.c_loss, w.c_jit, w.c_gw, w.c_diag,
+                 w.c_ssid, w.c_sig, w.c_rx, w.c_tx, w.c_chan,
+                 w.c_down, w.c_up, w.c_sp_ping, w.c_sp_next):
+        assert card.toolTip()
+    for plot in (w.charts.p_lat.plot, w.charts.p_loss.plot, w.charts.p_sig.plot,
+                 w.charts.p_speed.plot, w.charts.p_spd.plot):
+        assert plot.toolTip()
+
+    snap = Snapshot(
+        running=True, state="unstable", online_since=time.time() - 30,
+        last_latency=12.0, avg_latency=12.0, min_latency=10.0, max_latency=15.0,
+        jitter=1.0, loss_pct=0.0, gw_ip="192.168.1.1", gw_latency=2.0,
+        gw_loss_pct=0.0, gw_responsive=True, ping_method="icmp",
+        dns_ok=False, dns_domain="cloudflare.com",
+        captive_portal=False, ipv6_ok=True, ipv6_latency=14.0,
+    )
+    w.update_status(snap, None, "no_adapter")
+    assert w.c_diag.value.text() == "Sem DNS"
+    assert "IPv6 14,0 ms" in w.c_diag.sub.text()

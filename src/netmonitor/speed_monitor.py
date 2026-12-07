@@ -36,7 +36,7 @@ class SpeedMonitor:
         self._stop = threading.Event()
         self._cancel = threading.Event()
         self._manual = False
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._thread: threading.Thread | None = None
 
     @property
@@ -47,13 +47,15 @@ class SpeedMonitor:
         if self.running:
             return
         try:
-            self.last = self.db.last_speedtest()
+            last = self.db.last_speedtest()
         except Exception:
-            self.last = None
+            last = None
         self._stop.clear()
         self._cancel.clear()
-        self.status = "idle"
-        self._plan(first=True)
+        with self._lock:
+            self.last = last
+            self.status = "idle"
+            self._plan(first=True)
         self._thread = threading.Thread(target=self._loop, name="netmon-speed", daemon=True)
         self._thread.start()
 
@@ -64,13 +66,15 @@ class SpeedMonitor:
         if self._thread:
             self._thread.join(timeout=20)
             self._thread = None
-        self.status = "stopped"
-        self.next_ts = None
+        with self._lock:
+            self.status = "stopped"
+            self.next_ts = None
 
     def configure(self, settings: Settings) -> None:
         """Aplica novas configurações sem interromper uma medição em andamento."""
-        self.settings = settings.copy()
-        self._plan(first=False)
+        with self._lock:
+            self.settings = settings.copy()
+            self._plan(first=False)
         self._wake.set()
 
     def run_now(self) -> None:
@@ -80,23 +84,25 @@ class SpeedMonitor:
 
     # ------------------------------------------------------------------ agenda
     def _plan(self, first: bool) -> None:
-        s = self.settings
-        if not s.speedtest_enabled:
-            self.next_ts = None
+        with self._lock:
+            s = self.settings
+            if not s.speedtest_enabled:
+                self.next_ts = None
+                if self.status != "running":
+                    self.status = "idle"
+                return
+            now = self._clock()
+            interval = s.speedtest_interval_min * 60.0
+            base = self.last.ts + interval if self.last else now + FIRST_RUN_DELAY_S
+            # Depois de uma pausa longa o teste atrasado roda logo, sem esperar o intervalo todo.
+            self.next_ts = max(base, now + (FIRST_RUN_DELAY_S if first else 0.0))
             if self.status != "running":
-                self.status = "idle"
-            return
-        now = self._clock()
-        interval = s.speedtest_interval_min * 60.0
-        base = self.last.ts + interval if self.last else now + FIRST_RUN_DELAY_S
-        # Depois de uma pausa longa o teste atrasado roda logo, sem esperar o intervalo todo.
-        self.next_ts = max(base, now + (FIRST_RUN_DELAY_S if first else 0.0))
-        if self.status != "running":
-            self.status = "waiting"
+                self.status = "waiting"
 
     def _loop(self) -> None:
         while not self._stop.is_set():
-            next_ts = self.next_ts
+            with self._lock:
+                next_ts = self.next_ts
             timeout = 3600.0 if next_ts is None else max(0.0, next_ts - self._clock())
             self._wake.wait(timeout)
             self._wake.clear()
@@ -104,34 +110,39 @@ class SpeedMonitor:
                 return
             with self._lock:
                 manual, self._manual = self._manual, False
-            due = self.next_ts is not None and self._clock() >= self.next_ts
+                due = self.next_ts is not None and self._clock() >= self.next_ts
             if not (manual or due):
                 continue
             if not manual and self._is_online is not None and not self._is_online():
-                self.next_ts = self._clock() + OFFLINE_RETRY_S  # sem internet: tenta depois
+                with self._lock:
+                    self.next_ts = self._clock() + OFFLINE_RETRY_S  # sem internet: tenta depois
                 continue
             self._run_once()
-            self._plan(first=False)
-            if self.settings.speedtest_enabled:
-                self.next_ts = self._clock() + self.settings.speedtest_interval_min * 60.0
+            with self._lock:
+                self._plan(first=False)
+                if self.settings.speedtest_enabled:
+                    self.next_ts = self._clock() + self.settings.speedtest_interval_min * 60.0
 
     def _run_once(self) -> None:
-        self.status = "running"
+        with self._lock:
+            self.status = "running"
         try:
             result: SpeedResult = self._tester.run(self._cancel, clock=self._clock)
         except SpeedTestCancelled:
+            with self._lock:
+                self.status = "idle"
             return
         except Exception as e:
             log.exception("erro no teste de velocidade")
             result = SpeedResult(self._clock(), None, None, None, f"{type(e).__name__}: {e}")
-        finally:
-            self.status = "idle"
         row = SpeedRow(*result)
         try:
             self.db.add_speedtest(row)
         except Exception:
             log.exception("erro ao gravar teste de velocidade")
-        self.last = row
+        with self._lock:
+            self.status = "idle"
+            self.last = row
         for fn in list(self.listeners):
             try:
                 fn(row)

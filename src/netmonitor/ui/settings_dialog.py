@@ -90,10 +90,33 @@ class SettingsDialog(QDialog):
         self.method.setCurrentIndex(max(0, [k for k, _ in METHODS].index(s.ping_method)))
         self.gateway = QCheckBox("Medir também o roteador (indica a causa provável das quedas)")
         self.gateway.setChecked(s.monitor_gateway)
+        self.dns_check = QCheckBox("Monitorar saúde do DNS (detecta quando sites não abrem)")
+        self.dns_check.setChecked(s.dns_check_enabled)
+        self.captive_check = QCheckBox("Detectar portal cativo (Wi-Fi com tela de login)")
+        self.captive_check.setChecked(s.captive_check_enabled)
+        self.ipv6_check = QCheckBox("Monitorar conectividade IPv6 (dual-stack)")
+        self.ipv6_check.setChecked(s.ipv6_enabled)
         self.outage = _seconds(0.0, 600.0, 1, 0.5)
         self.outage.setValue(s.outage_threshold_s)
         self.interval_hint = _hint("")
         self.interval.valueChanged.connect(self._update_interval_hint)
+        self.interval.setToolTip("Com que frequência o app testa se a internet está respondendo.")
+        self.timeout.setToolTip("Tempo máximo de espera por uma resposta antes de contar como perda.")
+        self.method.setToolTip(
+            "ICMP é o ping clássico (muito leve). TCP mede o tempo de conexão e funciona mesmo "
+            "quando a rede bloqueia pings."
+        )
+        self.dns_check.setToolTip(
+            "Testa periodicamente se os nomes de sites (como cloudflare.com) estão sendo "
+            "traduzidos em endereços IP."
+        )
+        self.captive_check.setToolTip(
+            "Verifica se há uma tela de login/termos bloqueando a navegação (comum em hotéis e "
+            "aeroportos)."
+        )
+        self.ipv6_check.setToolTip(
+            "Testa em paralelo se a versão moderna da internet (IPv6) também está alcançável."
+        )
         page = QWidget()
         form = QFormLayout(page)
         form.addRow("Intervalo entre testes:", self.interval)
@@ -104,6 +127,9 @@ class SettingsDialog(QDialog):
                               "quando nenhum alvo responde."))
         form.addRow("Método:", self.method)
         form.addRow("", self.gateway)
+        form.addRow("", self.dns_check)
+        form.addRow("", self.captive_check)
+        form.addRow("", self.ipv6_check)
         form.addRow("Registrar queda após:", self.outage)
         form.addRow("", _hint("Tempo sem nenhuma resposta para contar como queda. Falhas mais "
                               "curtas entram só como perda de pacotes."))
@@ -297,6 +323,9 @@ class SettingsDialog(QDialog):
         s.targets = [t.strip() for t in self.targets.toPlainText().replace(",", "\n").splitlines()]
         s.ping_method = self.method.currentData()
         s.monitor_gateway = self.gateway.isChecked()
+        s.dns_check_enabled = self.dns_check.isChecked()
+        s.captive_check_enabled = self.captive_check.isChecked()
+        s.ipv6_enabled = self.ipv6_check.isChecked()
         s.outage_threshold_s = self.outage.value()
         s.wifi_enabled = self.wifi.isChecked()
         s.wifi_interval_s = self.wifi_interval.value()

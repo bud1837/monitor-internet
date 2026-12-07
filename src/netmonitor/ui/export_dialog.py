@@ -170,9 +170,7 @@ class ExportDialog(QDialog):
         else:
             level = self.level.currentData()
             if level == "minute":
-                n = self.db._read(
-                    "SELECT COUNT(*) FROM minutes WHERE minute >= ? AND minute < ?",
-                    (int(start // 60) * 60, end))[0][0]
+                n = self.db.count_minutes(start, end)
             else:
                 n = self.db.count_raw(start, end)
                 if level == "second":

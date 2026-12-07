@@ -41,5 +41,9 @@ class Pinger:
         rtt = self.ping(ip, timeout)
         return PingReply(rtt, "OK" if rtt is not None else "TIMEOUT")
 
+    def ping_ttl(self, ip: str, timeout: float, ttl: int) -> tuple[str | None, str]:
+        """Envia um ping com TTL limitado. Retorna (ip_que_respondeu, código)."""
+        return None, "UNSUPPORTED"
+
     def close(self) -> None:
         pass

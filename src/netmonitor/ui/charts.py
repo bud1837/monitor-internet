@@ -180,6 +180,18 @@ class ChartsPanel(QWidget):
         self.p_loss = self.net.add("Perda de pacotes", "%",
                                    [("Internet", "internet"), ("Roteador", "gateway")], True,
                                    outage_legend=True)
+        self.p_lat.plot.setToolTip(
+            "Gráfico de Latência (tempo de resposta em ms): linhas baixas e estáveis indicam "
+            "conexão rápida. Picos indicam lentidão; faixas vermelhas mostram quedas."
+        )
+        self.p_loss.plot.setToolTip(
+            "Gráfico de Perda de Pacotes (%): o ideal é ficar em 0%. Qualquer subida indica "
+            "dados perdidos no caminho (engasgos em chamadas, vídeos e jogos)."
+        )
+        self.net.setToolTip(
+            "Gráficos da Internet: passe o mouse sobre a linha para ver os valores exatos "
+            "de latência e perda de pacotes em cada instante."
+        )
         c = colors()
         fill = QColor(c["internet"])
         fill.setAlpha(40)
@@ -190,6 +202,18 @@ class ChartsPanel(QWidget):
         self.p_sig = self.wifi.add("Sinal do Wi-Fi", "dBm", [("Sinal", "signal")], False)
         self.p_speed = self.wifi.add("Velocidade do link Wi-Fi", "Mbps",
                                      [("Recepção", "rx"), ("Transmissão", "tx")], True)
+        self.p_sig.plot.setToolTip(
+            "Gráfico do Sinal Wi-Fi (dBm): quanto mais alto (mais próximo de 0), melhor o sinal. "
+            "A linha tracejada em -75 dBm marca o limite em que o sinal fica fraco."
+        )
+        self.p_speed.plot.setToolTip(
+            "Velocidade do link Wi-Fi (Mbps): mostra a taxa de comunicação entre seu computador "
+            "e o roteador (não é a velocidade contratada da internet)."
+        )
+        self.wifi.setToolTip(
+            "Gráficos do Wi-Fi: acompanham a força do sinal e a velocidade da conexão sem fio "
+            "com o roteador ao longo do tempo."
+        )
         ref = pg.InfiniteLine(pos=-75, angle=0, movable=False,
                               pen=_pen(c["muted"], 1.0, Qt.DashLine))
         ref.setZValue(-5)
@@ -198,6 +222,13 @@ class ChartsPanel(QWidget):
         self.speed = ChartGroup()
         self.p_spd = self.speed.add("Velocidade da internet", "Mbps",
                                     [("Download", "internet"), ("Upload", "up")], True)
+        self.p_spd.plot.setToolTip(
+            "Gráfico de Velocidade da Internet (Mbps): cada ponto é um teste de Download (baixar) "
+            "e Upload (enviar) realizado na internet."
+        )
+        self.speed.setToolTip(
+            "Gráfico dos testes de velocidade: passe o mouse sobre os pontos para ver os valores."
+        )
         for curve, key in zip(self.p_spd.curves, ("internet", "up")):
             curve.setSymbol("o")
             curve.setSymbolSize(6)

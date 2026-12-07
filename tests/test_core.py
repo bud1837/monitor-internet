@@ -125,6 +125,25 @@ def test_dangling_outage_closed(db):
     assert db.outages()[0].end_ts == 1004.0
 
 
+def test_db_duplicate_ts_not_double_counted(db):
+    base = 1_700_000_040.0
+    r1 = _row(base, lat=10.0)
+    r2 = _row(base + 1.0, lat=20.0)
+    db.add_samples([r1, r1, r2])
+    db.add_samples([r1, r2])
+    st = db.stats(base, base + 60)
+    assert st.ticks == 2
+    assert st.sent == 4
+    assert db.count_minutes(base, base + 60) == 1
+
+    w1 = WifiRow(base, True, "Casa", "aa:bb:cc:dd:ee:ff", -50.0, 90.0, 400.0, 300.0,
+                 36, "5 GHz", "Wi-Fi 6 (802.11ax)")
+    db.add_wifi_samples([w1, w1])
+    db.add_wifi_samples([w1])
+    assert db.has_wifi_data() is True
+    assert db.wifi_stats(base, base + 60).samples == 1
+
+
 # ---------------------------------------------------------------- rede
 def test_parse_proc_route():
     text = (

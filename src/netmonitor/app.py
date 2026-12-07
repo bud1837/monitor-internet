@@ -36,7 +36,8 @@ TABLES_MS = 30_000
 _RESTART_FIELDS = (
     "interval_s", "timeout_s", "targets", "ping_method", "monitor_gateway",
     "outage_threshold_s", "stats_window_s", "wifi_enabled", "wifi_interval_s",
-    "raw_retention_days",
+    "raw_retention_days", "dns_check_enabled", "dns_interval_s", "dns_domain",
+    "captive_check_enabled", "ipv6_enabled",
 )
 
 
@@ -261,6 +262,8 @@ class AppController(QObject):
         self._chart_dirty = True
 
     def _on_wifi_event(self, ev: WifiEventMsg) -> None:
+        if ev.kind in ("connected", "network_change") and self.monitor is not None:
+            self.monitor.trigger_captive_check()
         self.refresh_tables()
 
     def _on_speed_event(self, row) -> None:
@@ -364,8 +367,7 @@ class AppController(QObject):
         if self._export_worker and self._export_worker.isRunning():
             return
         parent = self.window if self.window.isVisible() else None
-        has_wifi = self.db.data_range() != (None, None) and bool(
-            self.db._read("SELECT 1 FROM wifi_minutes LIMIT 1"))
+        has_wifi = self.db.data_range() != (None, None) and self.db.has_wifi_data()
         dlg = ExportDialog(kind, self.db, parent, has_wifi=has_wifi)
         if dlg.exec() != QDialog.Accepted:
             return

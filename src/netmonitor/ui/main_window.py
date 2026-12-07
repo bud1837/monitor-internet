@@ -59,10 +59,11 @@ WIFI_STATUS_TEXT = {
 
 
 class Card(QFrame):
-    def __init__(self, title: str, min_width: int = 150):
+    def __init__(self, title: str, min_width: int = 140, tooltip: str = ""):
         super().__init__()
         self.setObjectName("card")
         self.setMinimumWidth(min_width)
+        self._help_tooltip = tooltip
         lay = QVBoxLayout(self)
         lay.setContentsMargins(12, 9, 12, 9)
         lay.setSpacing(2)
@@ -84,6 +85,8 @@ class Card(QFrame):
         lay.addWidget(self.title)
         lay.addLayout(row)
         lay.addWidget(self.sub)
+        if tooltip:
+            self.setToolTip(tooltip)
 
     def set(self, value: str, sub: str = " ") -> None:
         if self.value.text() != value:
@@ -91,7 +94,11 @@ class Card(QFrame):
         sub = sub or " "
         if self.sub.text() != sub:
             self.sub.setText(sub)
-            self.sub.setToolTip(sub.strip())
+            clean = sub.strip()
+            if self._help_tooltip and clean:
+                self.sub.setToolTip(f"{clean}\n\n{self._help_tooltip}")
+            else:
+                self.sub.setToolTip(self._help_tooltip or clean)
 
     def set_icon(self, icon) -> None:
         self.icon.setPixmap(icon.pixmap(20, 20))
@@ -162,14 +169,46 @@ class MainWindow(QMainWindow):
         main.addLayout(top)
 
         # ---------------------------------------------------------- cartões: internet
-        self.c_state = Card("Estado", 210)
-        self.c_lat = Card("Latência")
-        self.c_loss = Card("Perda de pacotes")
-        self.c_jit = Card("Jitter")
-        self.c_gw = Card("Roteador")
+        self.c_state = Card(
+            "Estado", 200,
+            "Mostra se a internet está funcionando (Online), apresentando falhas (Instável) "
+            "ou fora do ar (Sem conexão). Quando o ping normal falha, o app testa uma conexão "
+            "TCP real antes de confirmar que a internet caiu.",
+        )
+        self.c_lat = Card(
+            "Latência", 130,
+            "Tempo que um sinal leva para ir até a internet e voltar (em milissegundos, ms). "
+            "Quanto menor, mais rápida é a resposta: até 30 ms é ótimo para jogos e chamadas; "
+            "acima de 150 ms você pode notar atrasos.",
+        )
+        self.c_loss = Card(
+            "Perda de pacotes", 130,
+            "Porcentagem de testes enviados que não receberam resposta. O ideal é 0%. "
+            "Acima de 2% já pode causar travamentos em vídeos, jogos e ligações.",
+        )
+        self.c_jit = Card(
+            "Jitter", 130,
+            "Mede o quanto a latência oscila de um instante para outro (estabilidade da rede). "
+            "Jitter baixo (até 10 ms) deixa chamadas de voz e vídeo fluidas; jitter alto causa cortes.",
+        )
+        self.c_gw = Card(
+            "Roteador", 130,
+            "Tempo de resposta até o seu roteador/modem local. Se o roteador falhar, o problema "
+            "está na sua rede interna (Wi-Fi, cabo ou aparelho). Se ele responder e a internet "
+            "não, a falha é na operadora.",
+        )
+        self.c_diag = Card(
+            "DNS e Rede", 145,
+            "Verifica três coisas essenciais:\n"
+            "• DNS: traduz nomes de sites (ex.: google.com) em endereços numéricos; sem DNS os "
+            "sites não abrem mesmo com sinal.\n"
+            "• Portal cativo: detecta telas de login em Wi-Fi de hotéis/aeroportos.\n"
+            "• IPv6: versão moderna dos endereços da internet.",
+        )
         net = QGridLayout()
         net.setSpacing(8)
-        for i, card in enumerate((self.c_state, self.c_lat, self.c_loss, self.c_jit, self.c_gw)):
+        for i, card in enumerate((self.c_state, self.c_lat, self.c_loss, self.c_jit,
+                                 self.c_gw, self.c_diag)):
             net.addWidget(card, 0, i)
             net.setColumnStretch(i, 3 if i == 0 else 2)
         main.addLayout(net)
@@ -178,11 +217,31 @@ class MainWindow(QMainWindow):
         wtitle = QLabel("Wi-Fi")
         wtitle.setObjectName("groupTitle")
         main.addWidget(wtitle)
-        self.c_ssid = Card("Rede", 210)
-        self.c_sig = Card("Sinal")
-        self.c_rx = Card("Recepção")
-        self.c_tx = Card("Transmissão")
-        self.c_chan = Card("Canal")
+        self.c_ssid = Card(
+            "Rede", 210,
+            "Nome da rede Wi-Fi conectada (SSID), endereço físico do ponto de acesso (BSSID) "
+            "e geração do padrão sem fio (ex.: Wi-Fi 5 ou Wi-Fi 6).",
+        )
+        self.c_sig = Card(
+            "Sinal", 140,
+            "Força do sinal Wi-Fi medida em dBm (números negativos: quanto mais perto de 0, "
+            "mais forte). Acima de -60 dBm é ótimo; abaixo de -75 dBm o sinal fica fraco.",
+        )
+        self.c_rx = Card(
+            "Recepção", 140,
+            "Velocidade máxima de recepção negociada entre o seu computador e o roteador "
+            "(link local do Wi-Fi). Não é a velocidade contratada da sua operadora.",
+        )
+        self.c_tx = Card(
+            "Transmissão", 140,
+            "Velocidade máxima de envio negociada entre o seu computador e o roteador "
+            "(link local do Wi-Fi). Depende da distância e de obstáculos até o roteador.",
+        )
+        self.c_chan = Card(
+            "Canal", 140,
+            "Faixa de frequência (2,4 GHz tem mais alcance; 5 GHz e 6 GHz são mais rápidas "
+            "e sofrem menos interferência) e o número do canal usado pelo roteador.",
+        )
         self.wifi_cards = QWidget()
         wifi = QGridLayout(self.wifi_cards)
         wifi.setContentsMargins(0, 0, 0, 0)
@@ -207,10 +266,26 @@ class MainWindow(QMainWindow):
         sp_head.addStretch(1)
         sp_head.addWidget(self.btn_speed)
         main.addLayout(sp_head)
-        self.c_down = Card("Download", 210)
-        self.c_up = Card("Upload")
-        self.c_sp_ping = Card("Latência no teste")
-        self.c_sp_next = Card("Próximo teste")
+        self.c_down = Card(
+            "Download", 210,
+            "Velocidade real da internet para baixar arquivos, carregar vídeos e abrir páginas "
+            "(medida em Mbps — megabits por segundo).",
+        )
+        self.c_up = Card(
+            "Upload", 140,
+            "Velocidade real da internet para enviar arquivos, fazer videochamadas e transmitir "
+            "ao vivo (medida em Mbps).",
+        )
+        self.c_sp_ping = Card(
+            "Latência no teste", 160,
+            "Tempo de resposta até o servidor de teste com a rede livre e também 'sob carga' "
+            "(Bufferbloat: quanto o atraso aumenta enquanto alguém baixa/envia arquivos pesados).",
+        )
+        self.c_sp_next = Card(
+            "Próximo teste", 150,
+            "Quando será executado o próximo teste automático de velocidade. "
+            "Você pode clicar em 'Medir agora' a qualquer momento.",
+        )
         sp = QGridLayout()
         sp.setSpacing(8)
         for i, card in enumerate((self.c_down, self.c_up, self.c_sp_ping, self.c_sp_next)):
@@ -255,10 +330,11 @@ class MainWindow(QMainWindow):
         self.tbl_wifi = _table(["Data/Hora", "Evento", "Detalhe"])
         self.tabs.addTab(self.tbl_outages, "Quedas de conexão")
         self.tabs.addTab(self.tbl_wifi, "Eventos do Wi-Fi")
-        self.tbl_speed = _table(["Data/Hora", "Download", "Upload", "Latência", "Observação"])
+        self.tbl_speed = _table(["Data/Hora", "Download", "Upload", "Latência",
+                                 "Sob carga", "Observação"])
         self.tabs.addTab(self.tbl_speed, "Testes de velocidade")
         for t, widths in ((self.tbl_outages, (170, 170, 130)), (self.tbl_wifi, (170, 220)),
-                           (self.tbl_speed, (170, 120, 120, 100))):
+                           (self.tbl_speed, (170, 110, 110, 100, 110))):
             for i, w in enumerate(widths):
                 t.setColumnWidth(i, w)
         split = QSplitter(Qt.Vertical)
@@ -317,7 +393,11 @@ class MainWindow(QMainWindow):
                        f"(desde {fmt_dt(snap.online_since, False)})")
             else:
                 sub = "verificando…"
-            if state == "unstable" and snap.pings_blocked:
+            if state == "unstable" and snap.captive_portal is True:
+                sub = "portal cativo detectado (requer login) · online " + sub
+            elif state == "unstable" and snap.dns_ok is False:
+                sub = "DNS falhando (sites podem não abrir) · online " + sub
+            elif state == "unstable" and snap.pings_blocked:
                 sub = "pings sem resposta, mas a conexão funciona · online " + sub
             elif state == "unstable":
                 sub = "perda de pacotes · online " + sub
@@ -329,7 +409,7 @@ class MainWindow(QMainWindow):
 
         w = int(snap.window_s)
         if state in ("stopped", "starting"):
-            for card in (self.c_lat, self.c_loss, self.c_jit, self.c_gw):
+            for card in (self.c_lat, self.c_loss, self.c_jit, self.c_gw, self.c_diag):
                 card.set("-", " ")
         else:
             shown = snap.last_latency if state != "offline" else None
@@ -348,6 +428,27 @@ class MainWindow(QMainWindow):
             else:
                 self.c_gw.set(fmt_ms(snap.gw_latency),
                               f"{snap.gw_ip} · perda {fmt_num(snap.gw_loss_pct, 1, ' %')}")
+            # ---- DNS, Portal Cativo e IPv6
+            if snap.captive_portal is True:
+                diag_val = "Portal cativo"
+            elif snap.dns_ok is False:
+                diag_val = "Sem DNS"
+            elif snap.dns_ok is True:
+                diag_val = f"DNS {fmt_ms(snap.dns_latency)}"
+            elif snap.ipv6_ok is True:
+                diag_val = "IPv6 ok"
+            else:
+                diag_val = "Verificando…"
+            sub_parts = []
+            if snap.captive_portal is False:
+                sub_parts.append("HTTP livre")
+            elif snap.captive_portal is True:
+                sub_parts.append("autenticação necessária")
+            if snap.ipv6_ok is True:
+                sub_parts.append(f"IPv6 {fmt_ms(snap.ipv6_latency)}")
+            elif snap.ipv6_ok is False:
+                sub_parts.append("sem IPv6")
+            self.c_diag.set(diag_val, " · ".join(sub_parts) if sub_parts else " ")
 
         # ---- Wi-Fi
         if wifi_status == "ok" and wifi is not None:
@@ -378,8 +479,11 @@ class MainWindow(QMainWindow):
             self.wifi_notice.setText(WIFI_STATUS_TEXT.get(wifi_status, wifi_status))
             self.wifi_notice.show()
 
-        method = {"icmp": "ICMP", "tcp": "TCP (ICMP indisponível)"}.get(snap.ping_method, "")
-        self.status_line.setText(f"Método de ping: {method}" if method else "")
+        method = {"icmp": "ICMP (ping direto, rápido e leve)",
+                  "tcp": "TCP (conexão direta, usado quando o ICMP está bloqueado)"}.get(
+            snap.ping_method, "")
+        self.status_line.setText(f"Método de ping: {method.split(' (')[0]}" if method else "")
+        self.status_line.setToolTip(method)
 
     def set_chart_data(self, series: Series, wseries: WifiSeries, outages: list[Outage],
                        start: float, end: float, show_wifi: bool,
@@ -392,7 +496,11 @@ class MainWindow(QMainWindow):
         """Recria os gráficos com as cores do tema atual (o resto segue a paleta da aplicação)."""
         self._state = ""
         old = self.charts
+        wifi_vis = not old.wifi.isHidden()
+        speed_vis = not old.speed.isHidden()
         self.charts = ChartsPanel()
+        self.charts.set_wifi_visible(wifi_vis)
+        self.charts.set_speed_visible(speed_vis)
         self.split.replaceWidget(0, self.charts)
         old.deleteLater()
 
@@ -409,9 +517,13 @@ class MainWindow(QMainWindow):
             ago = f"há {fmt_duration(int(now - last.ts))}"
             self.c_down.set(fmt_num(last.down_mbps, 1, " Mbps"), ago)
             self.c_up.set(fmt_num(last.up_mbps, 1, " Mbps"), ago)
-            self.c_sp_ping.set(fmt_ms(last.ping_ms), last.error[:60] if last.error else "servidor de teste")
             if last.error:
-                self.c_sp_ping.sub.setToolTip(last.error)
+                ping_sub = last.error[:60]
+            elif last.loaded_ping_ms is not None:
+                ping_sub = f"sob carga {fmt_ms(last.loaded_ping_ms)}"
+            else:
+                ping_sub = "servidor de teste"
+            self.c_sp_ping.set(fmt_ms(last.ping_ms), ping_sub)
         if status == "running":
             self.c_sp_next.set("Medindo…", "aguarde alguns segundos")
         elif status == "stopped":
@@ -424,7 +536,7 @@ class MainWindow(QMainWindow):
 
     def set_speed_tests(self, rows: list[SpeedRow]) -> None:
         data = [[fmt_dt(r.ts), fmt_num(r.down_mbps, 1, " Mbps"), fmt_num(r.up_mbps, 1, " Mbps"),
-                 fmt_ms(r.ping_ms), r.error or ""] for r in rows]
+                 fmt_ms(r.ping_ms), fmt_ms(r.loaded_ping_ms), r.error or ""] for r in rows]
         _fill(self.tbl_speed, data)
         self.tabs.setTabText(2, f"Testes de velocidade ({len(rows)})" if rows
                              else "Testes de velocidade")

@@ -86,12 +86,13 @@ CREATE TABLE IF NOT EXISTS wifi_minutes (
 );
 
 CREATE TABLE IF NOT EXISTS speedtests (
-    ts        REAL PRIMARY KEY,
-    down_mbps REAL,
-    up_mbps   REAL,
-    ping_ms   REAL,
-    error     TEXT,
-    detail    TEXT
+    ts             REAL PRIMARY KEY,
+    down_mbps      REAL,
+    up_mbps        REAL,
+    ping_ms        REAL,
+    error          TEXT,
+    detail         TEXT,
+    loaded_ping_ms REAL
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS logs (
@@ -150,6 +151,7 @@ class SpeedRow(NamedTuple):
     ping_ms: float | None
     error: str | None
     detail: str | None = None  # passos do teste (requisições HTTP e códigos)
+    loaded_ping_ms: float | None = None  # latência sob carga (bufferbloat)
 
 
 class Outage(NamedTuple):
@@ -240,6 +242,7 @@ class SpeedStats:
     up_min: float | None = None
     up_max: float | None = None
     ping_avg: float | None = None
+    loaded_ping_avg: float | None = None
 
 
 @dataclass
@@ -305,10 +308,14 @@ class Database:
 
     def _migrate(self) -> None:
         """Acrescenta colunas novas a bancos criados por versões anteriores."""
-        for table, column in (("samples", "detail"), ("speedtests", "detail")):
+        for table, column, typ in (
+            ("samples", "detail", "TEXT"),
+            ("speedtests", "detail", "TEXT"),
+            ("speedtests", "loaded_ping_ms", "REAL"),
+        ):
             cols = [r[1] for r in self._w.execute(f"PRAGMA table_info({table})")]
             if column not in cols:
-                self._w.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+                self._w.execute(f"ALTER TABLE {table} ADD COLUMN {column} {typ}")
 
     # ------------------------------------------------------------------ conexões
     def reader(self) -> sqlite3.Connection:
@@ -346,49 +353,72 @@ class Database:
                 pass
             self._w.close()
 
+    def _existing_ts(self, table: str, timestamps: list[float]) -> set[float]:
+        """Retorna os timestamps que já existem na tabela, para evitar dupla contagem nos resumos."""
+        existing: set[float] = set()
+        for i in range(0, len(timestamps), 500):
+            chunk = timestamps[i:i + 500]
+            placeholders = ",".join("?" * len(chunk))
+            rows = self._w.execute(
+                f"SELECT ts FROM {table} WHERE ts IN ({placeholders})", chunk
+            ).fetchall()
+            existing.update(r[0] for r in rows)
+        return existing
+
     # ------------------------------------------------------------------ escrita: conexão
     def add_samples(self, rows: list[SampleRow]) -> None:
         if not rows:
             return
-        raw = [
-            (
-                r.ts, int(r.online), r.latency_ms, r.sent, r.recv, r.gw_latency_ms,
-                None if r.gw_ok is None else int(r.gw_ok), r.detail,
-            )
-            for r in rows
-        ]
-        mins: dict[int, list] = {}
+        # Deduplica dentro do próprio lote mantendo a primeira ocorrência de cada ts.
+        seen_batch: set[float] = set()
+        unique_rows: list[SampleRow] = []
         for r in rows:
-            m = int(r.ts // 60) * 60
-            a = mins.get(m)
-            if a is None:
-                # ticks, online_ticks, dur, online_dur, sent, recv, lat_sum, lat_count,
-                # lat_min, lat_max, jit_sum, jit_count, gw_sent, gw_recv, gw_lat_sum, gw_lat_count
-                a = mins[m] = [0, 0, 0.0, 0.0, 0, 0, 0.0, 0, None, None, 0.0, 0, 0, 0, 0.0, 0]
-            a[0] += 1
-            a[2] += r.dur
-            if r.online:
-                a[1] += 1
-                a[3] += r.dur
-            a[4] += r.sent
-            a[5] += r.recv
-            if r.latency_ms is not None:
-                a[6] += r.latency_ms
-                a[7] += 1
-                a[8] = r.latency_ms if a[8] is None else min(a[8], r.latency_ms)
-                a[9] = r.latency_ms if a[9] is None else max(a[9], r.latency_ms)
-            if r.jitter_ms is not None:
-                a[10] += r.jitter_ms
-                a[11] += 1
-            if r.gw_ok is not None:
-                a[12] += 1
-                if r.gw_ok:
-                    a[13] += 1
-                if r.gw_latency_ms is not None:
-                    a[14] += r.gw_latency_ms
-                    a[15] += 1
+            if r.ts not in seen_batch:
+                seen_batch.add(r.ts)
+                unique_rows.append(r)
         with self._wlock, self._w:
-            self._w.executemany("INSERT OR REPLACE INTO samples (ts, online, latency_ms, sent, recv, gw_latency_ms, gw_ok, "
+            existing = self._existing_ts("samples", [r.ts for r in unique_rows])
+            new_rows = [r for r in unique_rows if r.ts not in existing]
+            if not new_rows:
+                return
+            raw = [
+                (
+                    r.ts, int(r.online), r.latency_ms, r.sent, r.recv, r.gw_latency_ms,
+                    None if r.gw_ok is None else int(r.gw_ok), r.detail,
+                )
+                for r in new_rows
+            ]
+            mins: dict[int, list] = {}
+            for r in new_rows:
+                m = int(r.ts // 60) * 60
+                a = mins.get(m)
+                if a is None:
+                    # ticks, online_ticks, dur, online_dur, sent, recv, lat_sum, lat_count,
+                    # lat_min, lat_max, jit_sum, jit_count, gw_sent, gw_recv, gw_lat_sum, gw_lat_count
+                    a = mins[m] = [0, 0, 0.0, 0.0, 0, 0, 0.0, 0, None, None, 0.0, 0, 0, 0, 0.0, 0]
+                a[0] += 1
+                a[2] += r.dur
+                if r.online:
+                    a[1] += 1
+                    a[3] += r.dur
+                a[4] += r.sent
+                a[5] += r.recv
+                if r.latency_ms is not None:
+                    a[6] += r.latency_ms
+                    a[7] += 1
+                    a[8] = r.latency_ms if a[8] is None else min(a[8], r.latency_ms)
+                    a[9] = r.latency_ms if a[9] is None else max(a[9], r.latency_ms)
+                if r.jitter_ms is not None:
+                    a[10] += r.jitter_ms
+                    a[11] += 1
+                if r.gw_ok is not None:
+                    a[12] += 1
+                    if r.gw_ok:
+                        a[13] += 1
+                    if r.gw_latency_ms is not None:
+                        a[14] += r.gw_latency_ms
+                        a[15] += 1
+            self._w.executemany("INSERT OR IGNORE INTO samples (ts, online, latency_ms, sent, recv, gw_latency_ms, gw_ok, "
                 "detail) VALUES (?,?,?,?,?,?,?,?)", raw)
             self._w.executemany(
                 """
@@ -455,20 +485,30 @@ class Database:
     def add_wifi_samples(self, rows: list[WifiRow]) -> None:
         if not rows:
             return
-        raw = [(r.ts, int(r.connected), *r[2:]) for r in rows]
-        mins = []
+        seen_batch: set[float] = set()
+        unique_rows: list[WifiRow] = []
         for r in rows:
-            has_rate = r.rx_mbps is not None or r.tx_mbps is not None
-            mins.append((
-                int(r.ts // 60) * 60, 1, int(r.connected),
-                r.rssi_dbm or 0.0, int(r.rssi_dbm is not None), r.rssi_dbm, r.rssi_dbm,
-                r.signal_pct or 0.0, int(r.signal_pct is not None),
-                r.rx_mbps or 0.0, r.tx_mbps or 0.0, int(has_rate),
-                r.ssid, r.bssid, r.channel, r.band, r.phy,
-            ))
+            if r.ts not in seen_batch:
+                seen_batch.add(r.ts)
+                unique_rows.append(r)
         with self._wlock, self._w:
+            existing = self._existing_ts("wifi_samples", [r.ts for r in unique_rows])
+            new_rows = [r for r in unique_rows if r.ts not in existing]
+            if not new_rows:
+                return
+            raw = [(r.ts, int(r.connected), *r[2:]) for r in new_rows]
+            mins = []
+            for r in new_rows:
+                has_rate = r.rx_mbps is not None or r.tx_mbps is not None
+                mins.append((
+                    int(r.ts // 60) * 60, 1, int(r.connected),
+                    r.rssi_dbm or 0.0, int(r.rssi_dbm is not None), r.rssi_dbm, r.rssi_dbm,
+                    r.signal_pct or 0.0, int(r.signal_pct is not None),
+                    r.rx_mbps or 0.0, r.tx_mbps or 0.0, int(has_rate),
+                    r.ssid, r.bssid, r.channel, r.band, r.phy,
+                ))
             self._w.executemany(
-                "INSERT OR REPLACE INTO wifi_samples VALUES (?,?,?,?,?,?,?,?,?,?,?)", raw
+                "INSERT OR IGNORE INTO wifi_samples VALUES (?,?,?,?,?,?,?,?,?,?,?)", raw
             )
             self._w.executemany(
                 """
@@ -510,8 +550,8 @@ class Database:
     def add_speedtest(self, r: SpeedRow) -> None:
         with self._wlock, self._w:
             self._w.execute(
-                "INSERT OR REPLACE INTO speedtests (ts, down_mbps, up_mbps, ping_ms, error, detail) "
-                "VALUES (?,?,?,?,?,?)", tuple(r))
+                "INSERT OR REPLACE INTO speedtests (ts, down_mbps, up_mbps, ping_ms, error, "
+                "detail, loaded_ping_ms) VALUES (?,?,?,?,?,?,?)", tuple(r))
 
     def add_log(self, ts: float, kind: str, detail: str = "") -> None:
         """Registro técnico (início do monitoramento, mudança de roteador, confirmações...)."""
@@ -568,6 +608,15 @@ class Database:
         return self._read(
             f"SELECT COUNT(*) FROM {table} WHERE ts >= ? AND ts < ?", (start, end)
         )[0][0]
+
+    def count_minutes(self, start: float, end: float) -> int:
+        return self._read(
+            "SELECT COUNT(*) FROM minutes WHERE minute >= ? AND minute < ?",
+            (int(start // 60) * 60, end),
+        )[0][0]
+
+    def has_wifi_data(self) -> bool:
+        return bool(self._read("SELECT 1 FROM wifi_minutes LIMIT 1"))
 
     def _use_minutes(self, start: float, bucket: float, table: str) -> bool:
         if bucket >= 60:
@@ -695,7 +744,8 @@ class Database:
     def speedtests(self, start: float | None = None, end: float | None = None,
                    limit: int | None = None) -> list[SpeedRow]:
         """Testes de velocidade do período, do mais recente para o mais antigo."""
-        sql = "SELECT ts, down_mbps, up_mbps, ping_ms, error, detail FROM speedtests"
+        sql = ("SELECT ts, down_mbps, up_mbps, ping_ms, error, detail, loaded_ping_ms "
+               "FROM speedtests")
         cond, params = [], []
         if start is not None:
             cond.append("ts >= ?")
@@ -717,7 +767,8 @@ class Database:
     def speed_stats(self, start: float, end: float) -> SpeedStats:
         r = self._read(
             "SELECT COUNT(*), SUM(error IS NOT NULL), AVG(down_mbps), MIN(down_mbps), "
-            "MAX(down_mbps), AVG(up_mbps), MIN(up_mbps), MAX(up_mbps), AVG(ping_ms) "
+            "MAX(down_mbps), AVG(up_mbps), MIN(up_mbps), MAX(up_mbps), AVG(ping_ms), "
+            "AVG(loaded_ping_ms) "
             "FROM speedtests WHERE ts >= ? AND ts < ?", (start, end))[0]
         return SpeedStats(r[0], r[1] or 0, *r[2:])
 

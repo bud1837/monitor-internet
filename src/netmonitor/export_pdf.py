@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import os
+import threading
 import time
 from dataclasses import dataclass
 from typing import Callable
@@ -66,38 +67,41 @@ class ExportCancelled(Exception):
     pass
 
 
+_fonts_lock = threading.Lock()
 _fonts_ready = False
 MAX_LOG_LINES = 3000  # linhas do log no PDF; o arquivo .txt traz tudo
 
 
 def _mono_font() -> str:
-    try:
-        import matplotlib
+    with _fonts_lock:
+        try:
+            import matplotlib
 
-        base = os.path.join(matplotlib.get_data_path(), "fonts", "ttf")
-        if "NM-Mono" not in pdfmetrics.getRegisteredFontNames():
-            pdfmetrics.registerFont(TTFont("NM-Mono", os.path.join(base, "DejaVuSansMono.ttf")))
-        return "NM-Mono"
-    except Exception:
-        return "Courier"
+            base = os.path.join(matplotlib.get_data_path(), "fonts", "ttf")
+            if "NM-Mono" not in pdfmetrics.getRegisteredFontNames():
+                pdfmetrics.registerFont(TTFont("NM-Mono", os.path.join(base, "DejaVuSansMono.ttf")))
+            return "NM-Mono"
+        except Exception:
+            return "Courier"
 
 
 def _fonts() -> tuple[str, str]:
     """Registra uma fonte com acentos e símbolos (DejaVu, que acompanha o matplotlib)."""
     global _fonts_ready
-    if not _fonts_ready:
-        try:
-            import matplotlib
+    with _fonts_lock:
+        if not _fonts_ready:
+            try:
+                import matplotlib
 
-            base = os.path.join(matplotlib.get_data_path(), "fonts", "ttf")
-            pdfmetrics.registerFont(TTFont("NM-Sans", os.path.join(base, "DejaVuSans.ttf")))
-            pdfmetrics.registerFont(
-                TTFont("NM-Sans-Bold", os.path.join(base, "DejaVuSans-Bold.ttf"))
-            )
-            _fonts_ready = True
-        except Exception:
-            return "Helvetica", "Helvetica-Bold"
-    return "NM-Sans", "NM-Sans-Bold"
+                base = os.path.join(matplotlib.get_data_path(), "fonts", "ttf")
+                pdfmetrics.registerFont(TTFont("NM-Sans", os.path.join(base, "DejaVuSans.ttf")))
+                pdfmetrics.registerFont(
+                    TTFont("NM-Sans-Bold", os.path.join(base, "DejaVuSans-Bold.ttf"))
+                )
+                _fonts_ready = True
+            except Exception:
+                return "Helvetica", "Helvetica-Bold"
+        return "NM-Sans", "NM-Sans-Bold"
 
 
 def _styles():
@@ -252,10 +256,10 @@ def export_pdf(
                 shown_sp = speed_tests[-MAX_TABLE_ROWS:]
                 story.append(Spacer(1, 6))
                 story.append(_grid_table(
-                    ["Data/Hora", "Download", "Upload", "Latência"],
+                    ["Data/Hora", "Download", "Upload", "Latência", "Sob carga"],
                     [[fmt_dt(r.ts), fmt_num(r.down_mbps, 1, " Mbps"), fmt_num(r.up_mbps, 1, " Mbps"),
-                      fmt_ms(r.ping_ms)] for r in reversed(shown_sp)],
-                    [width * 0.34, width * 0.22, width * 0.22, width * 0.22], st))
+                      fmt_ms(r.ping_ms), fmt_ms(r.loaded_ping_ms)] for r in reversed(shown_sp)],
+                    [width * 0.28, width * 0.18, width * 0.18, width * 0.18, width * 0.18], st))
                 if len(speed_tests) > len(shown_sp):
                     story.append(Paragraph(
                         f"Mostrando os {len(shown_sp)} testes mais recentes de {len(speed_tests)}. "

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import http.client
 import logging
 import math
+import socket
 import threading
 import time
 from collections import deque
@@ -14,7 +16,7 @@ from typing import Callable
 from .config import Settings
 from .db import Database, SampleRow
 from .gateway import default_gateway
-from .ping import Pinger, create_pinger, resolve_ipv4
+from .ping import Pinger, create_pinger, create_pinger6, resolve_ipv4
 from .ping.tcp import TcpPinger
 
 log = logging.getLogger(__name__)
@@ -27,6 +29,9 @@ FLUSH_INTERVAL_S = 1.0
 PURGE_INTERVAL_S = 3600.0
 CONFIRM_EVERY_S = 2.0
 CONFIRM_TIMEOUT_S = 1.5
+CAPTIVE_EVERY_S = 60.0
+IPV6_EVERY_S = 30.0
+IPV6_TARGET = "2606:4700:4700::1111"
 _GW = "__gateway__"
 
 CAUSE_LABELS = {
@@ -74,6 +79,45 @@ class Snapshot:
     window_s: float = 60.0
     ticks: int = 0
     pings_blocked: bool = False  # pings sem resposta, mas a conexão foi confirmada por TCP
+    dns_ok: bool | None = None
+    dns_latency: float | None = None
+    dns_domain: str = ""
+    captive_portal: bool | None = None
+    ipv6_ok: bool | None = None
+    ipv6_latency: float | None = None
+
+
+def check_dns(domain: str, timeout: float = 2.5) -> tuple[bool, float | None]:
+    """Testa se a resolução de nomes (DNS) está funcionando e mede o tempo em ms."""
+    t0 = time.perf_counter()
+    old_timeout = socket.getdefaulttimeout()
+    try:
+        # getaddrinfo não tem argumento de timeout próprio; usamos thread ou fallback simples.
+        infos = socket.getaddrinfo(domain, None, socket.AF_INET, socket.SOCK_STREAM)
+        rtt = (time.perf_counter() - t0) * 1000.0
+        return (bool(infos), rtt if infos else None)
+    except (OSError, UnicodeError):
+        return False, None
+    finally:
+        if socket.getdefaulttimeout() != old_timeout:
+            socket.setdefaulttimeout(old_timeout)
+
+
+def check_captive_portal(timeout: float = 2.5) -> bool | None:
+    """Detecta portal cativo via HTTP 204. Retorna True se houver portal, False se livre, None se sem resposta."""
+    conn = http.client.HTTPConnection("cp.cloudflare.com", 80, timeout=timeout)
+    try:
+        conn.request("GET", "/generate_204", headers={"Connection": "close"})
+        resp = conn.getresponse()
+        resp.read()
+        return resp.status != 204
+    except Exception:
+        return None
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 
 def tcp_confirm(ips: list[str]) -> bool:
@@ -117,16 +161,23 @@ class ConnectionMonitor:
         clock: Callable[[], float] = time.time,
         online_since: float | None = None,
         confirm_fn: Callable[[list[str]], bool] | None = tcp_confirm,
+        dns_fn: Callable[[str], tuple[bool, float | None]] | None = check_dns,
+        captive_fn: Callable[[], bool | None] | None = check_captive_portal,
+        pinger6: Pinger | None = None,
     ):
         self.db = db
         self.settings = settings.copy()
         self._pinger = pinger
         self._own_pinger = pinger is None
+        self._pinger6 = pinger6
+        self._own_pinger6 = pinger6 is None
         self._gateway_fn = gateway_fn
         self._wifi_fn = wifi_connected_fn
         self._resolver = resolver
         self._clock = clock
         self._confirm_fn = confirm_fn
+        self._dns_fn = dns_fn
+        self._captive_fn = captive_fn
         self._confirm: tuple[float, bool] | None = None  # (instante, conexão confirmada?)
         self._confirm_pending = False
         self._confirm_asked = -1e18
@@ -151,11 +202,25 @@ class ConnectionMonitor:
         self._ticks = 0
 
         self._prev_latency: float | None = None
+        self._prev_target_lat: dict[str, float] = {}
         self._last_latency: float | None = None
         self._last_tick_ts: float | None = None
         self._online_since = online_since
         self._ever_online = online_since is not None
         self._wifi_before: bool | None = None
+
+        # diagnósticos complementares (DNS, portal cativo, IPv6)
+        self._dns_ok: bool | None = None
+        self._dns_latency: float | None = None
+        self._dns_pending = False
+        self._dns_asked = -1e18
+        self._captive_portal: bool | None = None
+        self._captive_pending = False
+        self._captive_asked = -1e18
+        self._ipv6_ok: bool | None = None
+        self._ipv6_latency: float | None = None
+        self._ipv6_pending = False
+        self._ipv6_asked = -1e18
 
         # sequência de falhas em andamento
         self._fail_start: float | None = None  # início da possível queda
@@ -176,6 +241,11 @@ class ConnectionMonitor:
         s = self.settings
         if self._pinger is None:
             self._pinger = create_pinger(s.ping_method)
+        if self._pinger6 is None and s.ipv6_enabled:
+            try:
+                self._pinger6 = create_pinger6(s.ping_method)
+            except Exception:
+                self._pinger6 = None
         hosts = len(s.targets) + (1 if s.monitor_gateway else 0)
         workers = hosts * (math.ceil(s.timeout_s / s.interval_s) + 1) + 4
         self._executor = ThreadPoolExecutor(
@@ -216,6 +286,9 @@ class ConnectionMonitor:
         if self._own_pinger and self._pinger:
             self._pinger.close()
             self._pinger = None
+        if self._own_pinger6 and self._pinger6:
+            self._pinger6.close()
+            self._pinger6 = None
 
     def _log(self, kind: str, detail: str = "") -> None:
         try:
@@ -262,6 +335,7 @@ class ConnectionMonitor:
                 self._submit(self._refresh_gateway)
 
             self._launch_tick()
+            self._maybe_launch_diagnostics()
 
             next_tick += interval
             now = time.monotonic()
@@ -359,7 +433,7 @@ class ConnectionMonitor:
             self._emit(ev)
 
     def _writer_loop(self) -> None:
-        last_purge = 0.0
+        last_purge = time.monotonic() - PURGE_INTERVAL_S
         while True:
             stopped = self._stop.wait(FLUSH_INTERVAL_S)
             with self._lock:
@@ -415,11 +489,21 @@ class ConnectionMonitor:
                 self._reset_streak()
                 self._online_since = None
                 self._prev_latency = None
+                self._prev_target_lat.clear()
                 self._window.clear()
 
-        jitter = None
-        if latency is not None and self._prev_latency is not None:
-            jitter = abs(latency - self._prev_latency)
+        # Jitter calculado por alvo para evitar oscilações artificiais quando um alvo falha.
+        target_jitters: list[float] = []
+        for t in s.targets:
+            rtt = tick.results.get(t)
+            if rtt is not None:
+                prev = self._prev_target_lat.get(t)
+                if prev is not None:
+                    target_jitters.append(abs(rtt - prev))
+                self._prev_target_lat[t] = rtt
+            else:
+                self._prev_target_lat.pop(t, None)
+        jitter = (sum(target_jitters) / len(target_jitters)) if target_jitters else None
         self._prev_latency = latency
         if latency is not None:
             self._last_latency = latency
@@ -496,7 +580,114 @@ class ConnectionMonitor:
         except Exception:
             log.exception("erro ao registrar queda")
             self._outage_id = -1
+        if self._outage_cause == "isp":
+            ips = [ip for ip in (self._ips.get(t) for t in self.settings.targets) if ip]
+            if ips:
+                self._submit(self._probe_ttl, ips[0])
         return Event("outage_start", self._outage_start, self._outage_cause)
+
+    # ------------------------------------------------------------------ diagnósticos avançados
+    def trigger_captive_check(self) -> None:
+        """Agenda uma verificação imediata de portal cativo (ex.: ao trocar de rede Wi-Fi)."""
+        with self._lock:
+            self._captive_asked = -1e18
+
+    def _maybe_launch_diagnostics(self) -> None:
+        s = self.settings
+        now = time.monotonic()
+        with self._lock:
+            if s.dns_check_enabled and self._dns_fn is not None and not self._dns_pending:
+                if now - self._dns_asked >= s.dns_interval_s:
+                    self._dns_asked = now
+                    self._dns_pending = True
+                    self._submit(self._run_dns_check, s.dns_domain)
+            if s.captive_check_enabled and self._captive_fn is not None and not self._captive_pending:
+                need_captive = (self._captive_asked < 0 or self._blocked
+                                or self._dns_ok is False)
+                if need_captive and now - self._captive_asked >= CAPTIVE_EVERY_S:
+                    self._captive_asked = now
+                    self._captive_pending = True
+                    self._submit(self._run_captive_check)
+            if s.ipv6_enabled and self._pinger6 is not None and not self._ipv6_pending:
+                if now - self._ipv6_asked >= IPV6_EVERY_S:
+                    self._ipv6_asked = now
+                    self._ipv6_pending = True
+                    self._submit(self._run_ipv6_check)
+
+    def _run_dns_check(self, domain: str) -> None:
+        ok, rtt = False, None
+        try:
+            ok, rtt = self._dns_fn(domain)
+        except Exception:
+            ok, rtt = False, None
+        with self._lock:
+            self._dns_pending = False
+            if self._stop.is_set():
+                return
+            changed = ok != self._dns_ok
+            self._dns_ok = ok
+            self._dns_latency = rtt
+        if changed:
+            detail = (f"{domain} -> {rtt:.1f} ms" if ok and rtt is not None
+                      else f"{domain} -> FALHOU")
+            self._log("dns_health", detail)
+
+    def _run_captive_check(self) -> None:
+        res = None
+        try:
+            res = self._captive_fn()
+        except Exception:
+            res = None
+        with self._lock:
+            self._captive_pending = False
+            if self._stop.is_set():
+                return
+            changed = res is not None and res != self._captive_portal
+            if res is not None:
+                self._captive_portal = res
+        if changed:
+            self._log("captive_portal",
+                      "portal cativo detectado (autenticação necessária)" if res
+                      else "acesso HTTP livre (sem portal cativo)")
+
+    def _run_ipv6_check(self) -> None:
+        ok, rtt = None, None
+        try:
+            p6 = self._pinger6
+            if p6 is not None and not self._stop.is_set():
+                rep = p6.ping_ex(IPV6_TARGET, self.settings.timeout_s)
+                ok = rep.rtt is not None
+                rtt = rep.rtt
+        except Exception:
+            ok, rtt = False, None
+        with self._lock:
+            self._ipv6_pending = False
+            if self._stop.is_set():
+                return
+            changed = ok is not None and ok != self._ipv6_ok
+            self._ipv6_ok = ok
+            self._ipv6_latency = rtt
+        if changed:
+            self._log("ipv6", f"{IPV6_TARGET} -> {rtt:.1f} ms" if ok and rtt is not None
+                      else f"{IPV6_TARGET} -> sem resposta")
+
+    def _probe_ttl(self, ip: str) -> None:
+        pinger = self._pinger
+        if pinger is None or self._stop.is_set():
+            return
+        fn = getattr(pinger, "ping_ttl", None)
+        if fn is None:
+            return
+        hops: list[str] = []
+        for ttl in (2, 3):
+            if self._stop.is_set():
+                return
+            try:
+                resp_ip, code = fn(ip, min(1.5, self.settings.timeout_s), ttl)
+                hops.append(f"salto {ttl}={resp_ip or '-'} ({code})")
+            except Exception:
+                hops.append(f"salto {ttl}=erro")
+        self._log("ttl_probe", f"diagnóstico {ip}: " + "; ".join(hops))
 
     # ------------------------------------------------------------------ confirmação por TCP
     def _confirmed(self, ts: float) -> bool | None:
@@ -608,6 +799,13 @@ class ConnectionMonitor:
                 last_tick_ts=self._last_tick_ts,
                 window_s=self.settings.stats_window_s,
                 ticks=self._ticks,
+                dns_ok=self._dns_ok if self.settings.dns_check_enabled else None,
+                dns_latency=self._dns_latency if self.settings.dns_check_enabled else None,
+                dns_domain=self.settings.dns_domain if self.settings.dns_check_enabled else "",
+                captive_portal=(self._captive_portal
+                                if self.settings.captive_check_enabled else None),
+                ipv6_ok=self._ipv6_ok if self.settings.ipv6_enabled else None,
+                ipv6_latency=self._ipv6_latency if self.settings.ipv6_enabled else None,
             )
             if not self._running:
                 snap.state = "stopped"
@@ -655,6 +853,8 @@ class ConnectionMonitor:
                 snap.pings_blocked = self._blocked
             elif (snap.loss_pct is not None and sent - recv >= 3
                   and snap.loss_pct >= UNSTABLE_LOSS_PCT):
+                snap.state = "unstable"
+            elif snap.dns_ok is False or snap.captive_portal is True:
                 snap.state = "unstable"
             else:
                 snap.state = "online"

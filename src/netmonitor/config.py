@@ -14,6 +14,8 @@ MIN_INTERVAL = 0.1
 MAX_INTERVAL = 3600.0
 MIN_WIFI_INTERVAL = 1.0
 MAX_WIFI_INTERVAL = 600.0
+MIN_DNS_INTERVAL = 5.0
+MAX_DNS_INTERVAL = 300.0
 MAX_TARGETS = 8
 MIN_SPEED_INTERVAL = 1.0  # minutos
 MAX_SPEED_INTERVAL = 1440.0
@@ -61,6 +63,12 @@ class Settings:
     monitor_gateway: bool = True
     outage_threshold_s: float = 2.0
     stats_window_s: float = 60.0
+    # --- diagnóstico avançado ---
+    dns_check_enabled: bool = True
+    dns_interval_s: float = 15.0
+    dns_domain: str = "cloudflare.com"
+    captive_check_enabled: bool = True
+    ipv6_enabled: bool = True
     # --- Wi-Fi ---
     wifi_enabled: bool = True
     wifi_interval_s: float = 1.0
@@ -107,13 +115,19 @@ class Settings:
         if self.theme not in THEMES:
             self.theme = "system"
         self.raw_retention_days = int(_clamp(_num(self.raw_retention_days, 7), 1, 3650))
+        self.dns_interval_s = _clamp(
+            _num(self.dns_interval_s, 15.0), MIN_DNS_INTERVAL, MAX_DNS_INTERVAL
+        )
+        dom = str(self.dns_domain).strip() if self.dns_domain else ""
+        self.dns_domain = dom or "cloudflare.com"
         self.notify_after_s = _clamp(_num(self.notify_after_s, 5.0), 0.0, 3600.0)
         self.weak_wifi_dbm = int(_clamp(_num(self.weak_wifi_dbm, -75), -100, -30))
         self.weak_wifi_after_s = _clamp(_num(self.weak_wifi_after_s, 30.0), 1.0, 3600.0)
         for name in (
             "monitor_gateway", "wifi_enabled", "start_with_system", "start_minimized",
             "close_to_tray", "notify_outage", "notify_restore", "notify_sound",
-            "notify_weak_wifi", "speedtest_enabled",
+            "notify_weak_wifi", "speedtest_enabled", "dns_check_enabled",
+            "captive_check_enabled", "ipv6_enabled",
         ):
             setattr(self, name, bool(getattr(self, name)))
         return self

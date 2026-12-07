@@ -29,7 +29,9 @@ def db(tmp_path):
 @pytest.fixture
 def settings():
     return Settings(targets=["10.0.0.1", "10.0.0.2"], interval_s=0.1, timeout_s=0.5,
-                    outage_threshold_s=0.15, monitor_gateway=True, stats_window_s=60).normalize()
+                    outage_threshold_s=0.15, monitor_gateway=True, stats_window_s=60,
+                    dns_check_enabled=False, captive_check_enabled=False,
+                    ipv6_enabled=False).normalize()
 
 
 class FakePinger(Pinger):

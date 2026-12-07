@@ -192,8 +192,8 @@ def test_speed_in_excel_and_pdf(filled, tmp_path):
     rows, names = _sheet(path, "Velocidade")
     assert names == ["Resumo", "Dados", "Quedas", "Velocidade", "Eventos Wi-Fi"]
     assert list(rows[0]) == ["Data/Hora", "Download (Mbps)", "Upload (Mbps)", "Latência (ms)",
-                             "Observação"]
-    assert len(rows) == 6 and rows[1][1] == 200.0 and rows[5][4] == "falha parcial"
+                             "Sob carga (ms)", "Observação"]
+    assert len(rows) == 6 and rows[1][1] == 200.0 and rows[5][5] == "falha parcial"
     resumo, _ = _sheet(path, "Resumo")
     labels = {r[0]: r[1] for r in resumo if r and r[0]}
     assert labels["Testes realizados"] == "5" and "Download médio" in labels

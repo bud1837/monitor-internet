@@ -27,6 +27,7 @@ class SpeedResult(NamedTuple):
     ping_ms: float | None
     error: str | None
     detail: str | None = None  # passos do teste: requisições HTTP, códigos e resultados
+    loaded_ping_ms: float | None = None  # latência sob carga (bufferbloat)
 
 
 class SpeedTestCancelled(Exception):
@@ -125,17 +126,60 @@ class SpeedTester:
         return f"{'https' if self.tls else 'http'}://{self.host}{path}"
 
     # ------------------------------------------------------------------ download / upload
+    def _probe_loaded_latency(self, start: float, deadline: float,
+                              cancel: threading.Event | None,
+                              out: list[float], stop: threading.Event) -> None:
+        """Mede a latência HTTP enquanto download/upload saturam a rede (bufferbloat)."""
+        measure_at = start + self.warmup
+        conn = self._conn()
+        try:
+            while not stop.is_set() and time.perf_counter() < deadline:
+                if cancel is not None and cancel.is_set():
+                    return
+                now = time.perf_counter()
+                if now < measure_at:
+                    stop.wait(min(0.1, measure_at - now))
+                    continue
+                t0 = time.perf_counter()
+                conn.request("GET", "/__down?bytes=0")
+                resp = conn.getresponse()
+                resp.read()
+                out.append((time.perf_counter() - t0) * 1000.0)
+                stop.wait(0.35)
+        except Exception:
+            pass
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
     def _run_parallel(self, worker, counter: _Counter, deadline: float,
                       cancel: threading.Event | None, label: str = "",
-                      notes: list[str] | None = None) -> float:
+                      notes: list[str] | None = None,
+                      loaded_times: list[float] | None = None,
+                      start: float | None = None) -> float:
         errors: list[BaseException] = []
         t0 = time.perf_counter()
+        probe_stop = threading.Event()
+        probe_thread: threading.Thread | None = None
+        if loaded_times is not None:
+            probe_thread = threading.Thread(
+                target=self._probe_loaded_latency,
+                args=(start or t0, deadline, cancel, loaded_times, probe_stop),
+                daemon=True,
+            )
+            probe_thread.start()
         threads = [threading.Thread(target=worker, args=(counter, deadline, cancel, errors),
                                     daemon=True) for _ in range(self.connections)]
         for t in threads:
             t.start()
+        join_deadline = time.perf_counter() + self.duration + self.timeout + 5
         for t in threads:
-            t.join(self.duration + self.timeout + 5)
+            t.join(max(0.0, join_deadline - time.perf_counter()))
+        probe_stop.set()
+        if probe_thread is not None:
+            probe_thread.join(2.0)
         self._check(cancel)
         mbps = counter.mbps()
         if notes is not None:
@@ -152,7 +196,8 @@ class SpeedTester:
         return mbps
 
     def download(self, cancel: threading.Event | None = None,
-                 notes: list[str] | None = None) -> float:
+                 notes: list[str] | None = None,
+                 loaded_times: list[float] | None = None) -> float:
         start = time.perf_counter()
         counter = _Counter(start, start + self.warmup, self.max_bytes)
 
@@ -181,10 +226,12 @@ class SpeedTester:
                 conn.close()
 
         label = f"download: GET {self._url(f'/__down?bytes={DOWN_CHUNK}')} -> HTTP 200"
-        return self._run_parallel(worker, counter, start + self.duration, cancel, label, notes)
+        return self._run_parallel(worker, counter, start + self.duration, cancel, label, notes,
+                                  loaded_times=loaded_times, start=start)
 
     def upload(self, cancel: threading.Event | None = None,
-               notes: list[str] | None = None) -> float:
+               notes: list[str] | None = None,
+               loaded_times: list[float] | None = None) -> float:
         start = time.perf_counter()
         counter = _Counter(start, start + self.warmup, self.max_bytes)
         payload = os.urandom(65536)
@@ -217,7 +264,8 @@ class SpeedTester:
                 conn.close()
 
         label = f"upload: POST {self._url('/__up')} ({UP_CHUNK / 1e6:.0f} MB por requisição)"
-        return self._run_parallel(worker, counter, start + self.duration, cancel, label, notes)
+        return self._run_parallel(worker, counter, start + self.duration, cancel, label, notes,
+                                  loaded_times=loaded_times, start=start)
 
     # ------------------------------------------------------------------ medição completa
     def run(self, cancel: threading.Event | None = None, clock=time.time) -> SpeedResult:
@@ -226,9 +274,13 @@ class SpeedTester:
         ping = down = up = None
         error = None
         notes: list[str] = []
+        loaded_times: list[float] = []
         for name, fn in (("ping", self.ping), ("down", self.download), ("up", self.upload)):
             try:
-                value = fn(cancel, notes)
+                if name == "ping":
+                    value = fn(cancel, notes)
+                else:
+                    value = fn(cancel, notes, loaded_times=loaded_times)
             except SpeedTestCancelled:
                 raise
             except Exception as e:
@@ -242,4 +294,9 @@ class SpeedTester:
                 down = value
             else:
                 up = value
-        return SpeedResult(ts, down, up, ping, error, "\n".join(notes))
+        loaded_ping = statistics.median(loaded_times) if loaded_times else None
+        if loaded_ping is not None:
+            delta = (loaded_ping - ping) if ping is not None else None
+            extra = f" (+{delta:.1f} ms)" if delta is not None and delta >= 0 else ""
+            notes.append(f"latência sob carga (bufferbloat): {loaded_ping:.1f} ms{extra}")
+        return SpeedResult(ts, down, up, ping, error, "\n".join(notes), loaded_ping)
