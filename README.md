@@ -24,6 +24,8 @@ Monitora continuamente a conexão de internet e a qualidade do Wi-Fi, no Windows
 - **Notificações** de queda, de retorno e (opcional) de sinal de Wi-Fi fraco.
 - Fica na **bandeja do sistema** e pode **iniciar junto com o sistema**.
 
+Especificações completas e arquitetura: [docs/ESPECIFICACOES.md](docs/ESPECIFICACOES.md).
+
 ## Capturas de tela
 
 Imagens geradas com dados de demonstração.
